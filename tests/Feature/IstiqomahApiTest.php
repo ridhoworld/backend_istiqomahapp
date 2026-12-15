@@ -139,7 +139,7 @@ class IstiqomahApiTest extends TestCase
         Carbon::setTestNow();
     }
 
-    public function test_recap_streaks_and_export_csv_xlsx(): void
+    public function test_recap_streaks_and_export_pdf(): void
     {
         Carbon::setTestNow(Carbon::create(2026, 12, 15, 10, 0, 0, 'Asia/Jakarta'));
 
@@ -171,11 +171,12 @@ class IstiqomahApiTest extends TestCase
             ->assertJsonPath('tasks.0.current_streak', 3)
             ->assertJsonPath('tasks.0.longest_streak', 3);
 
-        $this->withToken($token)->get('/api/export?from=2026-12-10&to=2026-12-15&format=csv&type=list')
-            ->assertOk();
-
-        $this->withToken($token)->get('/api/export?from=2026-12-10&to=2026-12-15&format=xlsx&type=matrix')
-            ->assertOk();
+        foreach (['list', 'matrix'] as $type) {
+            $res = $this->withToken($token)->get("/api/export?from=2026-12-10&to=2026-12-15&type={$type}");
+            $res->assertOk();
+            $this->assertStringContainsString('application/pdf', $res->headers->get('content-type'));
+            $this->assertStringStartsWith('%PDF', $res->getContent());
+        }
 
         Carbon::setTestNow();
     }

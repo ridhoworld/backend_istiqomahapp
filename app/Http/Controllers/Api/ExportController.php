@@ -2,18 +2,17 @@
 
 namespace App\Http\Controllers\Api;
 
-use App\Exports\ChecklistListExport;
-use App\Exports\ChecklistMatrixExport;
 use App\Http\Controllers\Controller;
 use App\Models\Task;
 use App\Models\TaskCompletion;
 use App\Services\ChecklistService;
+use Barryvdh\DomPDF\Facade\Pdf;
+use Carbon\Carbon;
 use Carbon\CarbonPeriod;
+use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Http\Response;
 use Illuminate\Validation\Rule;
-use Maatwebsite\Excel\Excel as ExcelFormat;
-use Maatwebsite\Excel\Facades\Excel;
-use Symfony\Component\HttpFoundation\BinaryFileResponse;
 
 class ExportController extends Controller
 {
@@ -21,12 +20,11 @@ class ExportController extends Controller
     {
     }
 
-    public function export(Request $request): BinaryFileResponse|\Illuminate\Http\JsonResponse
+    public function export(Request $request): Response|JsonResponse
     {
         $validated = $request->validate([
             'from' => ['required', 'date_format:Y-m-d'],
             'to' => ['required', 'date_format:Y-m-d'],
-            'format' => ['nullable', Rule::in(['csv', 'xlsx'])],
             'type' => ['nullable', Rule::in(['list', 'matrix'])],
         ]);
 
@@ -41,104 +39,92 @@ class ExportController extends Controller
             ], 422);
         }
 
-        $format = $validated['format'] ?? 'xlsx';
         $type = $validated['type'] ?? 'list';
-        $writerType = $format === 'csv' ? ExcelFormat::CSV : ExcelFormat::XLSX;
 
-        $completions = TaskCompletion::query()
+        $lookup = [];
+        TaskCompletion::query()
             ->where('user_id', $user->id)
             ->whereDate('completed_date', '>=', $from->toDateString())
             ->whereDate('completed_date', '<=', $to->toDateString())
-            ->get();
+            ->get()
+            ->each(function (TaskCompletion $c) use (&$lookup) {
+                $lookup[$c->task_id][$c->completed_date->format('Y-m-d')] = $c;
+            });
 
-        $completionLookup = [];
-        foreach ($completions as $c) {
-            $completionLookup[$c->task_id][$c->completed_date->format('Y-m-d')] = $c;
-        }
-
-        $endOfRangeUtc = $to->copy()->endOfDay()->setTimezone('UTC');
         $tasks = Task::query()
             ->withTrashed()
             ->where('user_id', $user->id)
-            ->where('created_at', '<=', $endOfRangeUtc)
+            ->where('created_at', '<=', $to->copy()->endOfDay()->setTimezone('UTC'))
             ->orderBy('sort_order')
             ->orderBy('id')
             ->get();
 
-        $period = CarbonPeriod::create($from, $to);
         $dates = [];
-        foreach ($period as $day) {
+        foreach (CarbonPeriod::create($from, $to) as $day) {
             $dates[] = $day->toDateString();
         }
 
-        $filename = sprintf('istiqomah-%s-%s-%s.%s', $type, $from->toDateString(), $to->toDateString(), $format);
+        $rows = [];
+        foreach ($tasks as $task) {
+            $hasCompletions = !empty($lookup[$task->id]);
+            if (($task->deleted_at !== null || !$task->is_active) && !$hasCompletions) {
+                continue;
+            }
+            $taskStart = $task->created_at->copy()->setTimezone($tz)->toDateString();
 
-        if ($type === 'matrix') {
-            $rows = collect();
-            foreach ($tasks as $task) {
-                if ($task->deleted_at !== null && empty($completionLookup[$task->id])) {
-                    continue;
-                }
-                if (!$task->is_active && empty($completionLookup[$task->id])) {
-                    continue;
-                }
-
-                $row = [$task->title];
-                $doneCount = 0;
-                $possibleCount = 0;
-                $taskStart = $task->created_at->copy()->setTimezone($tz)->toDateString();
-
-                foreach ($dates as $dateStr) {
-                    if ($dateStr < $taskStart) {
-                        $row[] = '';
+            if ($type === 'matrix') {
+                $cells = [];
+                $done = 0;
+                $possible = 0;
+                foreach ($dates as $d) {
+                    if ($d < $taskStart) {
+                        $cells[] = '';
                         continue;
                     }
-                    $possibleCount++;
-                    if (isset($completionLookup[$task->id][$dateStr])) {
-                        $row[] = 'Selesai';
-                        $doneCount++;
+                    $possible++;
+                    if (isset($lookup[$task->id][$d])) {
+                        $cells[] = 'Y';
+                        $done++;
                     } else {
-                        $row[] = 'Tidak';
+                        $cells[] = 'N';
                     }
                 }
-
-                $consistency = $possibleCount > 0 ? round(($doneCount / $possibleCount) * 100, 1) : 0;
-                $row[] = $doneCount;
-                $row[] = $consistency . '%';
-                $rows->push($row);
-            }
-
-            return Excel::download(new ChecklistMatrixExport($rows, $dates), $filename, $writerType);
-        }
-
-        // List format
-        $rows = collect();
-        foreach ($dates as $dateStr) {
-            foreach ($tasks as $task) {
-                $taskStart = $task->created_at->copy()->setTimezone($tz)->toDateString();
-                if ($dateStr < $taskStart) {
-                    continue;
+                $rows[] = [
+                    'title' => $task->title,
+                    'cells' => $cells,
+                    'done' => $done,
+                    'percent' => $possible > 0 ? round($done / $possible * 100, 1) : 0,
+                ];
+            } else {
+                foreach ($dates as $d) {
+                    if ($d < $taskStart) {
+                        continue;
+                    }
+                    $c = $lookup[$task->id][$d] ?? null;
+                    $rows[] = [
+                        'date' => $d,
+                        'title' => $c ? $c->task_title : $task->title,
+                        'done' => $c !== null,
+                        'time' => $c ? $c->completed_at->copy()->setTimezone($tz)->format('H:i') : '-',
+                    ];
                 }
-
-                $completion = $completionLookup[$task->id][$dateStr] ?? null;
-
-                if ($task->deleted_at !== null && $completion === null) {
-                    continue;
-                }
-                if (!$task->is_active && $completion === null) {
-                    continue;
-                }
-
-                $rows->push([
-                    $dateStr,
-                    $completion ? $completion->task_title : $task->title,
-                    $completion ? 'Selesai' : 'Tidak',
-                    $completion ? $completion->completed_at->copy()->setTimezone($tz)->format('Y-m-d H:i:s') : '-',
-                ]);
             }
         }
 
-        return Excel::download(new ChecklistListExport($rows), $filename, $writerType);
+        if ($type === 'list') {
+            usort($rows, fn ($a, $b) => strcmp($a['date'], $b['date']));
+        }
+
+        $pdf = Pdf::loadView('exports.report', [
+            'user' => $user,
+            'type' => $type,
+            'from' => $from->toDateString(),
+            'to' => $to->toDateString(),
+            'dates' => $dates,
+            'rows' => $rows,
+            'generatedAt' => Carbon::now($tz)->format('d/m/Y H:i'),
+        ])->setPaper('a4', $type === 'matrix' ? 'landscape' : 'portrait');
+
+        return $pdf->download(sprintf('istiqomah-%s-%s-%s.pdf', $type, $from->toDateString(), $to->toDateString()));
     }
 }
-
