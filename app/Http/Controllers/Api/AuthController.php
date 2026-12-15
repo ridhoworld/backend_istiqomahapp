@@ -4,9 +4,12 @@ namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
 use App\Models\User;
+use Carbon\Carbon;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\Mail;
 use Illuminate\Validation\Rule;
 
 class AuthController extends Controller
@@ -116,6 +119,80 @@ class AuthController extends Controller
         return response()->json([
             'message' => 'Profil berhasil diperbarui.',
             'user' => $this->formatUser($user->fresh()),
+        ]);
+    }
+
+    public function forgotPassword(Request $request): JsonResponse
+    {
+        $validated = $request->validate([
+            'email' => ['required', 'string', 'email'],
+        ]);
+
+        $user = User::where('email', $validated['email'])->first();
+
+        if (!$user) {
+            return response()->json([
+                'message' => 'Jika email terdaftar, kode reset password telah dikirim.',
+            ]);
+        }
+
+        $code = str_pad((string) random_int(0, 999999), 6, '0', STR_PAD_LEFT);
+
+        DB::table('password_reset_tokens')->updateOrInsert(
+            ['email' => $user->email],
+            [
+                'token' => Hash::make($code),
+                'created_at' => Carbon::now(),
+            ]
+        );
+
+        try {
+            Mail::raw(
+                "Kode reset password Istiqomah Anda: {$code}\nKode berlaku selama 60 menit.",
+                fn ($msg) => $msg->to($user->email)->subject('Kode Reset Password Istiqomah')
+            );
+        } catch (\Throwable) {
+            // Do not fail request if SMTP is not configured in local dev
+        }
+
+        return response()->json([
+            'message' => 'Jika email terdaftar, kode reset password telah dikirim.',
+            'dev_code' => app()->environment('local', 'testing') ? $code : null,
+        ]);
+    }
+
+    public function resetPassword(Request $request): JsonResponse
+    {
+        $validated = $request->validate([
+            'email' => ['required', 'string', 'email'],
+            'code' => ['required', 'string'],
+            'password' => ['required', 'string', 'min:8', 'confirmed'],
+        ]);
+
+        $record = DB::table('password_reset_tokens')
+            ->where('email', $validated['email'])
+            ->first();
+
+        if (
+            !$record ||
+            !Hash::check($validated['code'], $record->token) ||
+            Carbon::parse($record->created_at)->addMinutes(60)->isPast()
+        ) {
+            return response()->json([
+                'message' => 'Kode reset tidak valid atau sudah kedaluwarsa.',
+            ], 422);
+        }
+
+        $user = User::where('email', $validated['email'])->first();
+        if (!$user) {
+            return response()->json(['message' => 'Pengguna tidak ditemukan.'], 404);
+        }
+
+        $user->update(['password' => $validated['password']]);
+        DB::table('password_reset_tokens')->where('email', $validated['email'])->delete();
+
+        return response()->json([
+            'message' => 'Password berhasil direset. Silakan login.',
         ]);
     }
 

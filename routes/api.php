@@ -1,5 +1,6 @@
 <?php
 
+use App\Http\Controllers\Api\AiController;
 use App\Http\Controllers\Api\AuthController;
 use App\Http\Controllers\Api\ChecklistController;
 use App\Http\Controllers\Api\ExportController;
@@ -12,6 +13,8 @@ Route::get('/health', fn () => response()->json(['status' => 'ok', 'app' => 'Ist
 
 Route::post('/register', [AuthController::class, 'register']);
 Route::post('/login', [AuthController::class, 'login']);
+Route::post('/forgot-password', [AuthController::class, 'forgotPassword']);
+Route::post('/reset-password', [AuthController::class, 'resetPassword']);
 
 Route::middleware('auth:sanctum')->group(function () {
     Route::post('/logout', [AuthController::class, 'logout']);
@@ -33,4 +36,10 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::get('/history', [HistoryController::class, 'index']);
     Route::get('/recap', [RecapController::class, 'index']);
     Route::get('/export', [ExportController::class, 'export']);
+
+    Route::get('/ai/conversations', [AiController::class, 'index']);
+    Route::post('/ai/conversations', [AiController::class, 'store']);
+    Route::get('/ai/conversations/{conversation}', [AiController::class, 'show']);
+    Route::post('/ai/conversations/{conversation}/messages', [AiController::class, 'sendMessage']);
+    Route::delete('/ai/conversations/{conversation}', [AiController::class, 'destroy']);
 });

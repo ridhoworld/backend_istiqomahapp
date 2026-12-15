@@ -12,6 +12,11 @@ class DatabaseSeeder extends Seeder
 {
     public function run(): void
     {
+        if (app()->environment('production')) {
+            $this->command?->warn('Demo seeder dilewati di environment production.');
+            return;
+        }
+
         $user = User::firstOrCreate(
             ['email' => 'demo@istiqomah.app'],
             [

@@ -180,4 +180,69 @@ class IstiqomahApiTest extends TestCase
 
         Carbon::setTestNow();
     }
+
+    public function test_landing_page_forgot_password_and_ai_chat_history(): void
+    {
+        $this->get('/')->assertOk()->assertSee('Istiqomah');
+
+        $user = User::factory()->create([
+            'email' => 'aiuser@example.com',
+            'password' => 'oldpassword123',
+            'timezone' => 'Asia/Jakarta',
+        ]);
+
+        // Forgot & Reset Password
+        $forgot = $this->postJson('/api/forgot-password', [
+            'email' => 'aiuser@example.com',
+        ])->assertOk();
+
+        $code = $forgot->json('dev_code');
+        $this->assertNotEmpty($code);
+
+        $this->postJson('/api/reset-password', [
+            'email' => 'aiuser@example.com',
+            'code' => $code,
+            'password' => 'newpassword456',
+            'password_confirmation' => 'newpassword456',
+        ])->assertOk();
+
+        $login = $this->postJson('/api/login', [
+            'email' => 'aiuser@example.com',
+            'password' => 'newpassword456',
+        ])->assertOk();
+
+        $token = $login->json('token');
+
+        // Create AI conversation with initial message
+        $convRes = $this->withToken($token)->postJson('/api/ai/conversations', [
+            'message' => 'Evaluasi progres minggu ini dong',
+        ])->assertCreated();
+
+        $convId = $convRes->json('conversation.id');
+        $this->assertCount(2, $convRes->json('conversation.messages'));
+
+        // Send follow-up message
+        $this->withToken($token)->postJson("/api/ai/conversations/{$convId}/messages", [
+            'message' => 'Tips jaga streak',
+        ])->assertCreated()->assertJsonStructure(['user_message', 'assistant_message']);
+
+        // List chat history
+        $this->withToken($token)->getJson('/api/ai/conversations')
+            ->assertOk()
+            ->assertJsonCount(1, 'conversations')
+            ->assertJsonPath('conversations.0.messages_count', 4);
+
+        // Show conversation detail
+        $this->withToken($token)->getJson("/api/ai/conversations/{$convId}")
+            ->assertOk()
+            ->assertJsonCount(4, 'conversation.messages');
+
+        // Delete conversation
+        $this->withToken($token)->deleteJson("/api/ai/conversations/{$convId}")
+            ->assertOk();
+
+        $this->withToken($token)->getJson('/api/ai/conversations')
+            ->assertOk()
+            ->assertJsonCount(0, 'conversations');
+    }
 }
